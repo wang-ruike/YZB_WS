@@ -1,0 +1,182 @@
+可以，现在我们按“分阶段验证”来，不要一口气抓取。
+我刚给 right_arm_grasp_from_yolo.py 加了一个新参数：
+--stop_after {none,prepare,pre_grasp,grasp,close}
+这样可以在完整抓取流程中途停住。语法检查已通过。
+第 1 步：启动 driver
+cd /home/wang/my_projects/YZB_ws/lbot_arm_api/lbot_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+ros2 launch lbot_driver lbot_start_driver.launch.py
+确认服务：
+ros2 service list | grep /robot1/right_arm/move
+第 2 步：启动新 best.pt 的 YOLO
+cd /home/wang/my_projects/YZB_ws
+source yolo_screw/.venv/bin/activate
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+python3 yolo_screw/yolo_detect_ros.py \
+  --no_display \
+  --debug_interval 10
+你应该能看到类似：
+YOLO class names: {0: 'nut', 1: 'iron_rod'}
+Detections: 3 | id=0 score=...
+第 3 步：只算抓取点，不动机械臂
+另开终端：
+cd /home/wang/my_projects/YZB_ws
+source yolo_screw/.venv/bin/activate
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+python3 yolo_screw/right_arm_grasp_from_yolo.py
+看输出里的：
+camera=(...)
+base=(...)
+pre=(...)
+grasp=(...)
+确认 base/pre/grasp 数值合理后再继续。
+第 4 步：只执行准备动作
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --prepare_only \
+  --prepare_speed 0.3 \
+  --prepare_accel 0.3 \
+  --prepare_wait 0.5
+第 5 步：准备动作后，到螺母正上方就停
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --stop_after pre_grasp \
+  --speed 0.15 \
+  --accel 0.15 \
+  --prepare_speed 0.3 \
+  --prepare_accel 0.3 \
+  --prepare_wait 0.5
+如果这一步位置正确，再进入下一步。
+第 6 步：下降到抓取点，但不合掌
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --stop_after grasp \
+  --speed 0.10 \
+  --accel 0.10 \
+  --prepare_speed 0.3 \
+  --prepare_accel 0.3 \
+  --prepare_wait 0.5
+第 7 步：合掌后停，不抬起
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --stop_after close \
+  --speed 0.10 \
+  --accel 0.10 \
+  --prepare_speed 0.3 \
+  --prepare_accel 0.3 \
+  --prepare_wait 0.5
+第 8 步：完整流程
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --speed 0.10 \
+  --accel 0.10 \
+  --prepare_speed 0.3 \
+  --prepare_accel 0.3 \
+  --prepare_wait 0.5
+建议先做到第 5 步为止，确认“相机识别点转换到右臂正上方”的位置是对的。最危险的不是 YOLO，而是 base_T_camera 外参偏差，所以每一步慢慢来是对的。
+
+
+
+回去的时候，也需要考虑路径，避免撞击，另外到手掌上方的姿态，后面两个关节的姿态需要保持
+
+
+目前会反复进入抓取的动作，而非停在抓取物体的上方
+[ERROR] [1783168613.560799938] [right_arm_grasp_from_yolo]: Grasp sequence failed: /robot1/right_arm/move_pose returned success=false
+[INFO] [1783168613.591755921] [right_arm_grasp_from_yolo]: score=0.820 camera=(0.196, 0.056, 0.802) base=(0.527, -0.196, -0.407) pre=(0.527, -0.196, -0.327) grasp=(0.527, -0.196, -0.397)
+[WARN] [1783168613.593002912] [right_arm_grasp_from_yolo]: Running right-arm safe prepare joint sequence.
+[WARN] [1783168613.593474751] [right_arm_grasp_from_yolo]: Prepare waypoint: backward_avoid_table
+[WARN] [1783168619.305876670] [right_arm_grasp_from_yolo]: Prepare waypoint: raise_upper_arm
+[WARN] [1783168624.292448022] [right_arm_grasp_from_yolo]: Prepare waypoint: raise_forearm
+[WARN] [1783168628.171898877] [right_arm_grasp_from_yolo]: Prepare waypoint: palm_parallel_ready
+[WARN] [1783168635.887250541] [right_arm_grasp_from_yolo]: Moving right arm to pre-grasp pose.
+[ERROR] [1783168636.410947432] [right_arm_grasp_from_yolo]: Grasp sequence failed: /robot1/right_arm/move_pose returned success=false
+[INFO] [1783168636.452061443] [right_arm_grasp_from_yolo]: score=0.765 camera=(0.194, 0.056, 0.807) base=(0.531, -0.194, -0.410) pre=(0.531, -0.194, -0.330) grasp=(0.531, -0.194, -0.400)
+[WARN] [1783168636.453341609] [right_arm_grasp_from_yolo]: Running right-arm safe prepare joint sequence.
+[WARN] [1783168636.453787398] [right_arm_grasp_from_yolo]: Prepare waypoint: backward_avoid_table
+[WARN] [1783168642.167002022] [right_arm_grasp_from_yolo]: Prepare waypoint: raise_upper_arm
+
+关于Camera IK
+
+目前 /yolo_data 里显示的 x/y/z 是相机坐标系下的点，不是机械臂坐标。
+相机坐标系
+在 [yolo_detect_ros.py (line 256)](/home/wang/my_projects/YZB_ws/yolo_screw/yolo_detect_ros.py:256) 里是这样算的：
+x = (center_x - cx) / fx * depth
+y = (center_y - cy) / fy * depth
+z = depth
+所以含义是：
+x: 相机画面向右为正，单位 m
+y: 相机画面向下为正，单位 m
+z: 相机正前方深度为正，单位 m
+例如：
+camera=(0.215, 0.077, 0.811)
+意思是目标在：
+相机右侧 21.5 cm
+相机下方 7.7 cm
+相机前方 81.1 cm
+如何映射到机械臂坐标
+在 [right_arm_grasp_from_yolo.py (line 273)](/home/wang/my_projects/YZB_ws/yolo_screw/right_arm_grasp_from_yolo.py:273) 里会做一次外参变换：
+base_point = base_T_camera @ camera_point
+也就是：
+P_base = T_base_camera * P_camera
+T_base_camera 由这些参数组成：
+--camera_x
+--camera_y
+--camera_z
+--camera_roll
+--camera_pitch
+--camera_yaw
+目前默认估计值是：
+camera_x = 0.0
+camera_y = 0.0
+camera_z = 0.20
+
+camera_roll  = -2.356 rad   # -135 deg
+camera_pitch = 0.0
+camera_yaw   = -1.571 rad   # -90 deg
+它基于这个假设：
+机器人/base 控制坐标：
+x 向前
+y 向左
+z 向上
+
+右臂区域一般 y < 0
+桌面一般 z < 0
+
+相机：
+在两侧 1 号大臂电机中心点上方约 20 cm
+朝正前方俯视约 45 度
+所以转换后会得到类似：
+camera=(0.215, 0.077, 0.811)
+base=(0.52, -0.21, -0.42)
+base 才是后续给机械臂使用的目标位置。
+目前用的 IK
+当前脚本有两种去目标上方的方式：
+默认使用：
+/right_arm/inverse_kinematics
+也就是 LBot driver 提供的 IK 服务。脚本会用第四个准备姿态：
+palm_parallel_ready
+作为 IK 初值：
+req.joints = ready_joints
+这样做的目的是：希望 IK 解尽量接近“手掌平行桌面”的姿态，减少后几个关节乱变。
+如果 IK 失败，默认会 fallback 到：
+/right_arm/move_pose
+也就是 MoveJP。可以用参数关闭 fallback：
+--no-fallback_move_pose
+也可以完全不用 IK，直接用 MoveJP：
+--no-use_ik_pre_grasp
+所以当前逻辑是：
+相机坐标点
+-> base_T_camera 外参变换
+-> base 目标点
+-> pre_grasp = 目标点上方
+-> 用 LBot /right_arm/inverse_kinematics 求右臂关节角
+-> MoveJ 到 pre_grasp
+-> MoveL 下降
+最关键的不确定性还是 T_base_camera 外参。它现在是手工估计值，不是严格标定值，所以实际抓取偏差大时，优先调这些 camera_* 参数。

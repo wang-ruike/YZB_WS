@@ -1,0 +1,26 @@
+# ROS/colcon generated files
+build/
+install/
+log/
+
+# Separate nested repository
+lbot_arm_api/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local logs
+Log/
+*.log
+
+# Editor/system files
+.vscode/
+.idea/
+.DS_Store
