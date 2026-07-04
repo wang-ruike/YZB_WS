@@ -140,10 +140,20 @@ For each point:
 
 1. Put the nut at the target table position.
 2. Wait until the web UI shows a stable YOLO coordinate.
-3. Move the right-arm end effector to the same physical nut center.
-4. Keep the same TCP convention for all points, usually the gripper center.
-5. Click the matching point button in the web UI.
-6. Repeat until all 9 points are captured.
+3. Click the left button in the matching card to save the current nut camera coordinate.
+4. Move the right-arm end effector to the same physical nut center.
+5. Keep the same TCP convention for all points, usually the gripper center.
+6. Click the right button in the same card to save the current right-arm coordinate.
+7. Repeat until all 9 cards are complete.
+
+Each card has two independent captures:
+
+```text
+left side:  nut coordinate from /yolo_data
+right side: right-arm coordinate from /robot1/right_arm/pose_states
+```
+
+The point is considered complete only after both sides are captured.
 
 Captured data is saved to:
 
@@ -163,6 +173,28 @@ The web UI estimates these parameters after at least 3 points:
 ```
 
 Use the full 9 points before trusting the result.
+
+## What the Robot Coordinate Means
+
+The robot coordinate saved by the web UI comes from:
+
+```text
+/robot1/right_arm/pose_states
+```
+
+This is the current right-arm pose reported by the LBot driver in `base_link`.
+It should be treated as the right arm tool/end-effector pose.
+
+It is not automatically guaranteed to be the fingertip position. Whether it is
+the palm center, flange center, or configured TCP depends on the robot driver's
+current tool frame. For calibration, use one physical convention consistently:
+
+```text
+recommended: gripper center / intended grasp center
+```
+
+If the driver pose is actually the flange or palm frame, the final automatic
+grasp may still need a fixed TCP offset before descending to the nut.
 
 ## Verification Commands
 

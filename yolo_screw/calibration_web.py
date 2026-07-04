@@ -7,7 +7,7 @@ It subscribes to:
   - /robot1/right_arm/pose_states
 
 Open the page, move the nut/arm to each calibration position, then capture
-the current camera point and robot pose into a 9-point CSV.
+the camera point and robot pose separately into a 9-point CSV.
 """
 
 import argparse
@@ -68,14 +68,21 @@ class RobotPose:
 class CapturePoint:
     slot: int
     label: str
-    cam_x: float
-    cam_y: float
-    cam_z: float
-    score: float
-    base_x: float
-    base_y: float
-    base_z: float
-    captured_at: float
+    cam_x: Optional[float] = None
+    cam_y: Optional[float] = None
+    cam_z: Optional[float] = None
+    score: Optional[float] = None
+    base_x: Optional[float] = None
+    base_y: Optional[float] = None
+    base_z: Optional[float] = None
+    cam_captured_at: Optional[float] = None
+    base_captured_at: Optional[float] = None
+
+    def is_complete(self) -> bool:
+        return all(
+            value is not None
+            for value in (self.cam_x, self.cam_y, self.cam_z, self.base_x, self.base_y, self.base_z)
+        )
 
 
 class CalibrationState:
@@ -90,20 +97,28 @@ class CalibrationState:
     def load_csv(self):
         if not self.csv_path.exists():
             return
+
+        def optional_float(row, key):
+            value = row.get(key, "")
+            return float(value) if value not in ("", None) else None
+
         with self.csv_path.open("r", newline="") as file:
             reader = csv.DictReader(file)
             for row in reader:
                 point = CapturePoint(
                     slot=int(row["slot"]),
                     label=row["label"],
-                    cam_x=float(row["cam_x"]),
-                    cam_y=float(row["cam_y"]),
-                    cam_z=float(row["cam_z"]),
-                    score=float(row["score"]),
-                    base_x=float(row["base_x"]),
-                    base_y=float(row["base_y"]),
-                    base_z=float(row["base_z"]),
-                    captured_at=float(row["captured_at"]),
+                    cam_x=optional_float(row, "cam_x"),
+                    cam_y=optional_float(row, "cam_y"),
+                    cam_z=optional_float(row, "cam_z"),
+                    score=optional_float(row, "score"),
+                    base_x=optional_float(row, "base_x"),
+                    base_y=optional_float(row, "base_y"),
+                    base_z=optional_float(row, "base_z"),
+                    cam_captured_at=optional_float(row, "cam_captured_at")
+                    or optional_float(row, "captured_at"),
+                    base_captured_at=optional_float(row, "base_captured_at")
+                    or optional_float(row, "captured_at"),
                 )
                 self.points[point.slot] = point
 
@@ -122,45 +137,60 @@ class CalibrationState:
                     "base_x",
                     "base_y",
                     "base_z",
-                    "captured_at",
+                    "cam_captured_at",
+                    "base_captured_at",
                 ],
             )
             writer.writeheader()
             for slot in sorted(self.points):
                 writer.writerow(asdict(self.points[slot]))
 
-    def capture(self, slot: int) -> CapturePoint:
+    def get_or_create_point(self, slot: int) -> CapturePoint:
+        point = self.points.get(slot)
+        if point is None:
+            point = CapturePoint(slot=slot, label=POINT_LABELS[slot])
+            self.points[slot] = point
+        return point
+
+    def capture_camera(self, slot: int) -> CapturePoint:
         if slot < 0 or slot >= len(POINT_LABELS):
             raise ValueError("slot must be 0..8")
         with self.lock:
             if self.latest_yolo is None:
                 raise RuntimeError("No /yolo_data point received yet")
+            point = self.get_or_create_point(slot)
+            point.cam_x = self.latest_yolo.x
+            point.cam_y = self.latest_yolo.y
+            point.cam_z = self.latest_yolo.z
+            point.score = self.latest_yolo.score
+            point.cam_captured_at = time.time()
+            self.save_csv()
+            return point
+
+    def capture_robot(self, slot: int) -> CapturePoint:
+        if slot < 0 or slot >= len(POINT_LABELS):
+            raise ValueError("slot must be 0..8")
+        with self.lock:
             if self.latest_pose is None:
                 raise RuntimeError("No robot pose received yet")
-            point = CapturePoint(
-                slot=slot,
-                label=POINT_LABELS[slot],
-                cam_x=self.latest_yolo.x,
-                cam_y=self.latest_yolo.y,
-                cam_z=self.latest_yolo.z,
-                score=self.latest_yolo.score,
-                base_x=self.latest_pose.x,
-                base_y=self.latest_pose.y,
-                base_z=self.latest_pose.z,
-                captured_at=time.time(),
-            )
-            self.points[slot] = point
+            point = self.get_or_create_point(slot)
+            point.base_x = self.latest_pose.x
+            point.base_y = self.latest_pose.y
+            point.base_z = self.latest_pose.z
+            point.base_captured_at = time.time()
             self.save_csv()
             return point
 
     def snapshot(self):
         with self.lock:
             points = [asdict(self.points[slot]) for slot in sorted(self.points)]
-            transform = estimate_transform(list(self.points.values()))
+            complete_points = [point for point in self.points.values() if point.is_complete()]
+            transform = estimate_transform(complete_points)
             return {
                 "latest_yolo": asdict(self.latest_yolo) if self.latest_yolo else None,
                 "latest_pose": asdict(self.latest_pose) if self.latest_pose else None,
                 "points": points,
+                "complete_count": len(complete_points),
                 "csv_path": str(self.csv_path),
                 "transform": transform,
                 "labels": POINT_LABELS,
@@ -227,6 +257,9 @@ def rotation_matrix_to_rpy(rotation: np.ndarray):
 def estimate_transform(points: List[CapturePoint]):
     if len(points) < 3:
         return None
+    points = [point for point in points if point.is_complete()]
+    if len(points) < 3:
+        return None
     camera = np.array([[p.cam_x, p.cam_y, p.cam_z] for p in points], dtype=float)
     base = np.array([[p.base_x, p.base_y, p.base_z] for p in points], dtype=float)
 
@@ -273,6 +306,10 @@ HTML = """<!doctype html>
     .value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 18px; }
     .muted { color: #6b7280; font-size: 13px; }
     .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+    .point-card { border: 1px solid #d8dde6; background: #fff; border-radius: 8px; padding: 12px; }
+    .point-card.complete { background: #f3fbf6; border-color: #34a853; }
+    .point-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; }
+    .point-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     button { border: 1px solid #9ca3af; background: #fff; border-radius: 8px; padding: 12px; cursor: pointer; text-align: left; }
     button.done { background: #e7f7ee; border-color: #34a853; }
     button:hover { border-color: #111827; }
@@ -287,7 +324,7 @@ HTML = """<!doctype html>
 <body>
   <header>
     <div style="font-size:20px;font-weight:700;">Camera to Robot Calibration</div>
-    <div class="muted">采 9 个点：YOLO 相机坐标 + 当前右臂末端坐标</div>
+    <div class="muted">采 9 个点：每个点分别采 YOLO 螺母坐标和当前右臂末端坐标</div>
   </header>
   <main>
     <div class="row">
@@ -305,7 +342,7 @@ HTML = """<!doctype html>
 
     <section class="panel" style="margin-top:16px;">
       <div class="title">9 点采集</div>
-      <div class="muted">把螺母放到对应位置，让手臂末端对准同一个物理点，然后点击对应按钮。重复点击会覆盖该点。</div>
+      <div class="muted">每个点需要点两次：左边保存当前螺母相机坐标，右边保存当前右臂末端坐标。重复点击会覆盖对应半边数据。</div>
       <div id="grid" class="grid"></div>
     </section>
 
@@ -313,7 +350,7 @@ HTML = """<!doctype html>
       <div class="title">已采集数据</div>
       <div id="csvPath" class="muted"></div>
       <table>
-        <thead><tr><th>#</th><th>label</th><th>cam x</th><th>cam y</th><th>cam z</th><th>base x</th><th>base y</th><th>base z</th><th>score</th></tr></thead>
+        <thead><tr><th>#</th><th>label</th><th>cam x</th><th>cam y</th><th>cam z</th><th>base x</th><th>base y</th><th>base z</th><th>score</th><th>status</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </section>
@@ -345,12 +382,12 @@ HTML = """<!doctype html>
       }
     }
 
-    async function capture(slot) {
+    async function capture(slot, kind) {
       try {
         await api("/api/capture", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({slot})
+          body: JSON.stringify({slot, kind})
         });
         await refresh();
       } catch (err) {
@@ -372,18 +409,38 @@ HTML = """<!doctype html>
       grid.innerHTML = "";
       labels.forEach((label, slot) => {
         const point = bySlot.get(slot);
-        const btn = document.createElement("button");
-        btn.className = point ? "done" : "";
-        btn.onclick = () => capture(slot);
-        btn.innerHTML = `<strong>${slot + 1}. ${label}</strong><br><span class="muted">${point ? "captured" : "empty"}</span>`;
-        grid.appendChild(btn);
+        const hasCamera = point && point.cam_x !== null && point.cam_x !== undefined;
+        const hasRobot = point && point.base_x !== null && point.base_x !== undefined;
+        const complete = hasCamera && hasRobot;
+        const card = document.createElement("div");
+        card.className = `point-card${complete ? " complete" : ""}`;
+        card.innerHTML = `
+          <div class="point-title">${slot + 1}. ${label}</div>
+          <div class="point-actions">
+            <button class="${hasCamera ? "done" : ""}" data-kind="camera">
+              <strong>螺母坐标</strong><br>
+              <span class="muted">${hasCamera ? `(${fmt(point.cam_x)}, ${fmt(point.cam_y)}, ${fmt(point.cam_z)})` : "empty"}</span>
+            </button>
+            <button class="${hasRobot ? "done" : ""}" data-kind="robot">
+              <strong>手臂坐标</strong><br>
+              <span class="muted">${hasRobot ? `(${fmt(point.base_x)}, ${fmt(point.base_y)}, ${fmt(point.base_z)})` : "empty"}</span>
+            </button>
+          </div>
+          <div class="muted" style="margin-top:8px;">${complete ? "complete" : "waiting for both sides"}</div>
+        `;
+        card.querySelector('[data-kind="camera"]').onclick = () => capture(slot, "camera");
+        card.querySelector('[data-kind="robot"]').onclick = () => capture(slot, "robot");
+        grid.appendChild(card);
       });
 
       const rows = document.getElementById("rows");
       rows.innerHTML = "";
       (state.points || []).forEach(point => {
+        const hasCamera = point.cam_x !== null && point.cam_x !== undefined;
+        const hasRobot = point.base_x !== null && point.base_x !== undefined;
+        const complete = hasCamera && hasRobot;
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td>${point.slot + 1}</td><td>${point.label}</td><td>${fmt(point.cam_x)}</td><td>${fmt(point.cam_y)}</td><td>${fmt(point.cam_z)}</td><td>${fmt(point.base_x)}</td><td>${fmt(point.base_y)}</td><td>${fmt(point.base_z)}</td><td>${fmt(point.score)}</td>`;
+        tr.innerHTML = `<td>${point.slot + 1}</td><td>${point.label}</td><td>${fmt(point.cam_x)}</td><td>${fmt(point.cam_y)}</td><td>${fmt(point.cam_z)}</td><td>${fmt(point.base_x)}</td><td>${fmt(point.base_y)}</td><td>${fmt(point.base_z)}</td><td>${fmt(point.score)}</td><td>${complete ? "complete" : "partial"}</td>`;
         rows.appendChild(tr);
       });
 
@@ -440,7 +497,14 @@ def make_handler(state: CalibrationState):
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 if self.path == "/api/capture":
-                    point = state.capture(int(payload["slot"]))
+                    slot = int(payload["slot"])
+                    kind = payload.get("kind")
+                    if kind == "camera":
+                        point = state.capture_camera(slot)
+                    elif kind == "robot":
+                        point = state.capture_robot(slot)
+                    else:
+                        raise ValueError("kind must be 'camera' or 'robot'")
                     self.send_json(asdict(point))
                     return
                 if self.path == "/api/clear":
