@@ -16,6 +16,7 @@ import json
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -86,11 +87,12 @@ class CapturePoint:
 
 
 class CalibrationState:
-    def __init__(self, csv_path: Path):
+    def __init__(self, csv_path: Path, smoothing_window: int):
         self.csv_path = csv_path
         self.lock = threading.Lock()
         self.latest_yolo: Optional[YoloPoint] = None
         self.latest_pose: Optional[RobotPose] = None
+        self.yolo_history = deque(maxlen=max(1, smoothing_window))
         self.points: Dict[int, CapturePoint] = {}
         self.load_csv()
 
@@ -203,10 +205,18 @@ class CalibrationState:
 
 
 class CalibrationNode(Node):
-    def __init__(self, state: CalibrationState, yolo_topic: str, pose_topic: str, class_id: int):
+    def __init__(
+        self,
+        state: CalibrationState,
+        yolo_topic: str,
+        pose_topic: str,
+        class_id: int,
+        target_gate_m: float,
+    ):
         super().__init__("calibration_web")
         self.state = state
         self.class_id = class_id
+        self.target_gate_m = target_gate_m
         self.create_subscription(KeyPoint2DArray, yolo_topic, self.yolo_callback, 10)
         self.create_subscription(PoseStamped, pose_topic, self.pose_callback, 10)
         self.get_logger().info(f"Listening to {yolo_topic} and {pose_topic}")
@@ -215,13 +225,40 @@ class CalibrationNode(Node):
         candidates = [p for p in msg.data if p.id == self.class_id and p.point.z > 0.0]
         if not candidates:
             return
-        best = max(candidates, key=lambda p: p.score)
         with self.state.lock:
+            previous = self.state.latest_yolo
+        if previous is not None:
+            previous_xyz = np.array([previous.x, previous.y, previous.z], dtype=float)
+
+            def distance_to_previous(point):
+                xyz = np.array([point.point.x, point.point.y, point.point.z], dtype=float)
+                return float(np.linalg.norm(xyz - previous_xyz))
+
+            nearest = min(candidates, key=distance_to_previous)
+            if distance_to_previous(nearest) <= self.target_gate_m:
+                best = nearest
+            else:
+                best = max(candidates, key=lambda p: p.score)
+        else:
+            best = max(candidates, key=lambda p: p.score)
+
+        with self.state.lock:
+            self.state.yolo_history.append(
+                (
+                    float(best.point.x),
+                    float(best.point.y),
+                    float(best.point.z),
+                    float(best.score),
+                )
+            )
+            history = np.array(self.state.yolo_history, dtype=float)
+            xyz = np.median(history[:, :3], axis=0)
+            score = float(np.median(history[:, 3]))
             self.state.latest_yolo = YoloPoint(
-                x=float(best.point.x),
-                y=float(best.point.y),
-                z=float(best.point.z),
-                score=float(best.score),
+                x=float(xyz[0]),
+                y=float(xyz[1]),
+                z=float(xyz[2]),
+                score=score,
                 class_id=int(best.id),
                 stamp=time.time(),
             )
@@ -526,12 +563,24 @@ def main():
     parser.add_argument("--pose_topic", default="/robot1/right_arm/pose_states")
     parser.add_argument("--class_id", type=int, default=0)
     parser.add_argument("--csv", default=str(Path(__file__).with_name("calibration_points.csv")))
+    parser.add_argument(
+        "--smoothing_window",
+        type=int,
+        default=7,
+        help="number of recent YOLO points used for median smoothing",
+    )
+    parser.add_argument(
+        "--target_gate_m",
+        type=float,
+        default=0.15,
+        help="prefer the candidate nearest to the previous target inside this distance",
+    )
     args = parser.parse_args()
 
-    state = CalibrationState(Path(args.csv).expanduser())
+    state = CalibrationState(Path(args.csv).expanduser(), args.smoothing_window)
 
     rclpy.init()
-    node = CalibrationNode(state, args.yolo_topic, args.pose_topic, args.class_id)
+    node = CalibrationNode(state, args.yolo_topic, args.pose_topic, args.class_id, args.target_gate_m)
     executor = MultiThreadedExecutor()
     executor.add_node(node)
     ros_thread = threading.Thread(target=executor.spin, daemon=True)
