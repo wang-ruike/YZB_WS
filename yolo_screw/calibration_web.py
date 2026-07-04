@@ -354,6 +354,7 @@ def estimate_planar_transform(points: List[CapturePoint]):
         "plane_b3": float(coeff_y[2]),
         "fixed_grasp_z": float(base_z.mean()),
         "fixed_grasp_z_median": float(np.median(base_z)),
+        "fixed_grasp_z_safe": float(np.median(base_z) + 0.01),
         "z_std_m": float(base_z.std()),
         "xy_rmse_m": float(np.sqrt(np.mean(errors * errors))),
         "xy_max_error_m": float(errors.max()),
@@ -538,7 +539,7 @@ HTML = """<!doctype html>
       const p2 = state.planar_transform;
       document.getElementById("planarTransform").textContent = p2 ? [
         `count=${p2.count} xy_rmse=${fmt(p2.xy_rmse_m)}m xy_max_error=${fmt(p2.xy_max_error_m)}m`,
-        `fixed_grasp_z_mean=${fmt(p2.fixed_grasp_z)}m fixed_grasp_z_median=${fmt(p2.fixed_grasp_z_median)}m z_std=${fmt(p2.z_std_m)}m`,
+        `fixed_grasp_z_mean=${fmt(p2.fixed_grasp_z)}m fixed_grasp_z_median=${fmt(p2.fixed_grasp_z_median)}m fixed_grasp_z_safe=${fmt(p2.fixed_grasp_z_safe)}m z_std=${fmt(p2.z_std_m)}m`,
         "",
         `--mapping_mode planar`,
         `--plane_a1 ${fmt(p2.plane_a1)}`,
@@ -547,7 +548,7 @@ HTML = """<!doctype html>
         `--plane_b1 ${fmt(p2.plane_b1)}`,
         `--plane_b2 ${fmt(p2.plane_b2)}`,
         `--plane_b3 ${fmt(p2.plane_b3)}`,
-        `--fixed_grasp_z ${fmt(p2.fixed_grasp_z)}`
+        `--fixed_grasp_z ${fmt(p2.fixed_grasp_z_safe)}`
       ].join("\\n") : "至少采 3 个完整点后开始估计；建议采满 9 个点再使用。";
 
       const t = state.transform;

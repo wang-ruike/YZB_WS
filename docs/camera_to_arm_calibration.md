@@ -192,12 +192,25 @@ xy_rmse
 xy_max_error
 fixed_grasp_z_mean
 fixed_grasp_z_median
+fixed_grasp_z_safe
 z_std
 ```
 
 Use `fixed_grasp_z_mean` as the initial `--fixed_grasp_z`, then tune it manually
 in small steps during low-speed testing. A safer first test is to stop at
 `pre_grasp` before descending.
+
+The web UI prints three fixed-Z candidates:
+
+```text
+fixed_grasp_z_mean    average robot z from all calibration points
+fixed_grasp_z_median  median robot z from all calibration points
+fixed_grasp_z_safe    median + 0.01m, 1 cm higher for first low-speed tests
+```
+
+Use `fixed_grasp_z_safe` first when testing `--stop_after pre_grasp` or before
+the first descent. After XY is confirmed, lower it gradually if the gripper is
+too high.
 
 ## Start Grasp Script With 2D Table Mapping
 
@@ -266,9 +279,9 @@ negative values move lower in the current robot base frame; less negative
 values move higher. Start with small steps:
 
 ```text
--0.4116  initial calibrated table value
--0.4016  1 cm higher
--0.4216  1 cm lower
+-0.4052  median calibrated table value
+-0.3952  safe first test, 1 cm higher
+-0.4152  1 cm lower than median
 ```
 
 Do not test descent until the pre-grasp XY position is visually correct.
