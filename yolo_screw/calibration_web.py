@@ -349,6 +349,7 @@ HTML = """<!doctype html>
     .point-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     button { border: 1px solid #9ca3af; background: #fff; border-radius: 8px; padding: 12px; cursor: pointer; text-align: left; }
     button.done { background: #e7f7ee; border-color: #34a853; }
+    button.danger-button { background: #fff7f7; border-color: #d92d20; color: #912018; }
     button:hover { border-color: #111827; }
     .danger { color: #b42318; }
     table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
@@ -378,7 +379,10 @@ HTML = """<!doctype html>
     </div>
 
     <section class="panel" style="margin-top:16px;">
-      <div class="title">9 点采集</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div class="title" style="margin-bottom:0;">9 点采集</div>
+        <button id="clearButton" class="danger-button" style="width:auto;">清空数据</button>
+      </div>
       <div class="muted">每个点需要点两次：左边保存当前螺母相机坐标，右边保存当前右臂末端坐标。重复点击会覆盖对应半边数据。</div>
       <div id="grid" class="grid"></div>
     </section>
@@ -426,6 +430,16 @@ HTML = """<!doctype html>
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({slot, kind})
         });
+        await refresh();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function clearData() {
+      if (!confirm("确定清空所有已采集的标定数据吗？")) return;
+      try {
+        await api("/api/clear", { method: "POST" });
         await refresh();
       } catch (err) {
         alert(err.message);
@@ -494,6 +508,7 @@ HTML = """<!doctype html>
       ].join("\\n") : "至少采 3 个点后开始估计；建议采满 9 个点再使用。";
     }
 
+    document.getElementById("clearButton").onclick = clearData;
     refresh();
     setInterval(refresh, 500);
   </script>
