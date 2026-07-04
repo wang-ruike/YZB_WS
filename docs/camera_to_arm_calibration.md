@@ -1,0 +1,267 @@
+# Camera to Arm Calibration Guide
+
+This guide records the current calibration workflow on `shiyou`.
+
+Goal:
+
+```text
+/yolo_data camera point + /robot1/right_arm/pose_states robot pose
+-> collect 9 paired points
+-> estimate camera-to-base parameters for right_arm_grasp_from_yolo.py
+```
+
+## Prerequisites
+
+Run all commands on `shiyou`:
+
+```bash
+ssh shiyou
+```
+
+The current workspace is:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+```
+
+This machine uses ROS2 Jazzy:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+```
+
+The Python virtual environment is:
+
+```bash
+source ~/yizhi-cup/venv/bin/activate
+```
+
+## Terminal 1: Start YOLO Detection
+
+This terminal starts Orbbec + YOLO and publishes nut coordinates to `/yolo_data`.
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source ~/yizhi-cup/venv/bin/activate
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+python3 yolo_screw/yolo_detect_ros.py --debug_interval 10 --no_display
+```
+
+Expected output:
+
+```text
+Detections: 1 | id=0 score=... xyz=(..., ..., ...)m
+```
+
+## Terminal 2: Start Robot Driver
+
+This terminal starts the LBot driver and publishes right-arm pose states.
+
+```bash
+cd ~/yizhi-cup/YZB_WS/lbot_arm_api/lbot_ws
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+ros2 launch lbot_driver lbot_start_driver.launch.py
+```
+
+Keep this terminal running.
+
+To confirm right-arm services in another shell:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+ros2 service list | grep right_arm
+```
+
+Expected namespace:
+
+```text
+/robot1/right_arm/move_joint
+/robot1/right_arm/move_pose
+/robot1/right_arm/move_linear
+/robot1/right_arm/inverse_kinematics
+```
+
+## Terminal 3: Start Calibration Web UI
+
+This terminal starts a small web page that subscribes to:
+
+```text
+/yolo_data
+/robot1/right_arm/pose_states
+```
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source ~/yizhi-cup/venv/bin/activate
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+python3 yolo_screw/calibration_web.py --port 8080
+```
+
+Open from the Mac browser:
+
+```text
+http://shiyou:8080
+```
+
+If `shiyou` does not resolve, get the server IP:
+
+```bash
+hostname -I
+```
+
+Then open:
+
+```text
+http://<server-ip>:8080
+```
+
+## How to Collect 9 Points
+
+Use a 3x3 layout on the table:
+
+```text
+left_front    center_front    right_front
+left_middle   center          right_middle
+left_back     center_back     right_back
+```
+
+For each point:
+
+1. Put the nut at the target table position.
+2. Wait until the web UI shows a stable YOLO coordinate.
+3. Move the right-arm end effector to the same physical nut center.
+4. Keep the same TCP convention for all points, usually the gripper center.
+5. Click the matching point button in the web UI.
+6. Repeat until all 9 points are captured.
+
+Captured data is saved to:
+
+```text
+~/yizhi-cup/YZB_WS/yolo_screw/calibration_points.csv
+```
+
+The web UI estimates these parameters after at least 3 points:
+
+```text
+--camera_x
+--camera_y
+--camera_z
+--camera_roll
+--camera_pitch
+--camera_yaw
+```
+
+Use the full 9 points before trusting the result.
+
+## Verification Commands
+
+Check YOLO topic:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+ros2 topic echo /yolo_data --once
+```
+
+Check right-arm pose:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+ros2 topic echo /robot1/right_arm/pose_states --once
+```
+
+Check web backend state:
+
+```bash
+curl -s http://127.0.0.1:8080/api/state | python3 -m json.tool
+```
+
+## Safety Notes
+
+Do not run full automatic grasp before calibration is verified.
+
+Recommended sequence:
+
+```text
+1. Confirm /yolo_data is stable.
+2. Confirm /robot1/right_arm/pose_states is updating.
+3. Run prepare_only once at low speed.
+4. Collect 9 calibration points.
+5. Review estimated RMSE and max error.
+6. Dry-run right_arm_grasp_from_yolo.py without --execute.
+7. Execute with --stop_after pre_grasp at low speed.
+8. Only then test descent and grasp.
+```
+
+Prepare-only test:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source ~/yizhi-cup/venv/bin/activate
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --prepare_only \
+  --service_prefix /robot1 \
+  --prepare_speed 0.15 \
+  --prepare_accel 0.15 \
+  --prepare_wait 1.0
+```
+
+Dry-run after calibration:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source ~/yizhi-cup/venv/bin/activate
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --service_prefix /robot1 \
+  --camera_x <value> \
+  --camera_y <value> \
+  --camera_z <value> \
+  --camera_roll <value> \
+  --camera_pitch <value> \
+  --camera_yaw <value>
+```
+
+First low-speed execution should stop before descent:
+
+```bash
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --service_prefix /robot1 \
+  --stop_after pre_grasp \
+  --speed 0.1 \
+  --accel 0.1 \
+  --prepare_speed 0.15 \
+  --prepare_accel 0.15 \
+  --camera_x <value> \
+  --camera_y <value> \
+  --camera_z <value> \
+  --camera_roll <value> \
+  --camera_pitch <value> \
+  --camera_yaw <value>
+```
