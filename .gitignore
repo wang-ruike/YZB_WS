@@ -24,3 +24,6 @@ Log/
 .vscode/
 .idea/
 .DS_Store
+
+# Calibration capture outputs
+yolo_screw/calibration_points.csv
