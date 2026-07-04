@@ -199,6 +199,80 @@ Use `fixed_grasp_z_mean` as the initial `--fixed_grasp_z`, then tune it manually
 in small steps during low-speed testing. A safer first test is to stop at
 `pre_grasp` before descending.
 
+## Start Grasp Script With 2D Table Mapping
+
+After the web UI shows the planar result, copy the `--mapping_mode planar`
+parameters into `right_arm_grasp_from_yolo.py`.
+
+Current calibrated parameters:
+
+```bash
+--mapping_mode planar \
+--plane_a1 -0.17866361 \
+--plane_a2 -0.82442344 \
+--plane_a3 0.32813642 \
+--plane_b1 -0.65309037 \
+--plane_b2 -0.12570690 \
+--plane_b3 -0.18070778 \
+--fixed_grasp_z -0.41163245
+```
+
+First run without `--execute` to check the printed `base`, `pre`, and `grasp`
+coordinates:
+
+```bash
+cd ~/yizhi-cup/YZB_WS
+source ~/yizhi-cup/venv/bin/activate
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+source lbot_arm_api/lbot_ws/install/setup.bash
+
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --service_prefix /robot1 \
+  --mapping_mode planar \
+  --plane_a1 -0.17866361 \
+  --plane_a2 -0.82442344 \
+  --plane_a3 0.32813642 \
+  --plane_b1 -0.65309037 \
+  --plane_b2 -0.12570690 \
+  --plane_b3 -0.18070778 \
+  --fixed_grasp_z -0.41163245
+```
+
+Then run a low-speed pre-grasp test. This moves to the target point above the
+nut and stops before descending:
+
+```bash
+python3 yolo_screw/right_arm_grasp_from_yolo.py \
+  --execute \
+  --service_prefix /robot1 \
+  --mapping_mode planar \
+  --plane_a1 -0.17866361 \
+  --plane_a2 -0.82442344 \
+  --plane_a3 0.32813642 \
+  --plane_b1 -0.65309037 \
+  --plane_b2 -0.12570690 \
+  --plane_b3 -0.18070778 \
+  --fixed_grasp_z -0.41163245 \
+  --stop_after pre_grasp \
+  --speed 0.1 \
+  --accel 0.1 \
+  --prepare_speed 0.15 \
+  --prepare_accel 0.15
+```
+
+Tune `--fixed_grasp_z` manually after the pre-grasp position is correct. More
+negative values move lower in the current robot base frame; less negative
+values move higher. Start with small steps:
+
+```text
+-0.4116  initial calibrated table value
+-0.4016  1 cm higher
+-0.4216  1 cm lower
+```
+
+Do not test descent until the pre-grasp XY position is visually correct.
+
 ## What the Robot Coordinate Means
 
 The robot coordinate saved by the web UI comes from:
