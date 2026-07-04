@@ -132,6 +132,8 @@ class RightArmGraspFromYolo(Node):
             (args.camera_x, args.camera_y, args.camera_z),
             (args.camera_roll, args.camera_pitch, args.camera_yaw),
         )
+        if args.mapping_mode == "planar" and args.fixed_grasp_z is None:
+            raise RuntimeError("--fixed_grasp_z is required when --mapping_mode planar is used")
 
         self.move_joint_client = None
         self.ik_client = None
@@ -164,17 +166,32 @@ class RightArmGraspFromYolo(Node):
         mode = "EXECUTE" if args.execute else "DRY RUN"
         self.get_logger().warn(f"Mode: {mode}")
         self.get_logger().info("Listening to /yolo_data")
-        self.get_logger().info(
-            "base_T_camera translation=(%.3f, %.3f, %.3f), rpy=(%.3f, %.3f, %.3f)"
-            % (
-                args.camera_x,
-                args.camera_y,
-                args.camera_z,
-                args.camera_roll,
-                args.camera_pitch,
-                args.camera_yaw,
+        if args.mapping_mode == "planar":
+            self.get_logger().info(
+                "planar mapping: base_x=%.6f*cam_x + %.6f*cam_y + %.6f, "
+                "base_y=%.6f*cam_x + %.6f*cam_y + %.6f, fixed_z=%.3f"
+                % (
+                    args.plane_a1,
+                    args.plane_a2,
+                    args.plane_a3,
+                    args.plane_b1,
+                    args.plane_b2,
+                    args.plane_b3,
+                    args.fixed_grasp_z,
+                )
             )
-        )
+        else:
+            self.get_logger().info(
+                "base_T_camera translation=(%.3f, %.3f, %.3f), rpy=(%.3f, %.3f, %.3f)"
+                % (
+                    args.camera_x,
+                    args.camera_y,
+                    args.camera_z,
+                    args.camera_roll,
+                    args.camera_pitch,
+                    args.camera_yaw,
+                )
+            )
 
         if args.prepare_only:
             if not args.execute:
@@ -285,7 +302,17 @@ class RightArmGraspFromYolo(Node):
 
     def make_grasp_plan(self, target: KeyPoint2D) -> GraspPlan:
         camera_point = np.array([target.point.x, target.point.y, target.point.z, 1.0], dtype=float)
-        base_point = (self.base_t_camera @ camera_point)[:3]
+        if self.args.mapping_mode == "planar":
+            base_point = np.array(
+                [
+                    self.args.plane_a1 * camera_point[0] + self.args.plane_a2 * camera_point[1] + self.args.plane_a3,
+                    self.args.plane_b1 * camera_point[0] + self.args.plane_b2 * camera_point[1] + self.args.plane_b3,
+                    self.args.fixed_grasp_z,
+                ],
+                dtype=float,
+            )
+        else:
+            base_point = (self.base_t_camera @ camera_point)[:3]
 
         # Approach from above in the robot base/control frame. If your base Z
         # direction is opposite, change --approach-axis or the sign convention.
@@ -565,6 +592,28 @@ def parse_args():
     parser.add_argument("--camera_roll", type=float, default=-2.35619449, help="camera roll in base frame, rad")
     parser.add_argument("--camera_pitch", type=float, default=0.0, help="camera pitch in base frame, rad")
     parser.add_argument("--camera_yaw", type=float, default=-1.57079633, help="camera yaw in base frame, rad")
+
+    # Mapping mode. The default rigid mode uses the full 3D camera-to-base
+    # transform above. Planar mode is better for tabletop-only nut grasping:
+    # it maps camera x/y to robot base x/y and uses a fixed grasp z.
+    parser.add_argument(
+        "--mapping_mode",
+        choices=["rigid", "planar"],
+        default="rigid",
+        help="coordinate mapping mode: rigid uses base_T_camera, planar uses 2D table mapping",
+    )
+    parser.add_argument("--plane_a1", type=float, default=0.0, help="planar base_x coefficient for cam_x")
+    parser.add_argument("--plane_a2", type=float, default=0.0, help="planar base_x coefficient for cam_y")
+    parser.add_argument("--plane_a3", type=float, default=0.0, help="planar base_x offset")
+    parser.add_argument("--plane_b1", type=float, default=0.0, help="planar base_y coefficient for cam_x")
+    parser.add_argument("--plane_b2", type=float, default=0.0, help="planar base_y coefficient for cam_y")
+    parser.add_argument("--plane_b3", type=float, default=0.0, help="planar base_y offset")
+    parser.add_argument(
+        "--fixed_grasp_z",
+        type=float,
+        default=None,
+        help="fixed robot base z for planar grasp target, m; required when mapping_mode=planar",
+    )
 
     # Approach axis in robot base/control frame: 0=x, 1=y, 2=z.
     parser.add_argument("--approach_axis", type=int, default=2, help="approach axis in base frame: 0=x, 1=y, 2=z")

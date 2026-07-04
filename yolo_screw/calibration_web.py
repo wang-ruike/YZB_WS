@@ -188,6 +188,7 @@ class CalibrationState:
             points = [asdict(self.points[slot]) for slot in sorted(self.points)]
             complete_points = [point for point in self.points.values() if point.is_complete()]
             transform = estimate_transform(complete_points)
+            planar_transform = estimate_planar_transform(complete_points)
             return {
                 "latest_yolo": asdict(self.latest_yolo) if self.latest_yolo else None,
                 "latest_pose": asdict(self.latest_pose) if self.latest_pose else None,
@@ -195,6 +196,7 @@ class CalibrationState:
                 "complete_count": len(complete_points),
                 "csv_path": str(self.csv_path),
                 "transform": transform,
+                "planar_transform": planar_transform,
                 "labels": POINT_LABELS,
             }
 
@@ -327,6 +329,39 @@ def estimate_transform(points: List[CapturePoint]):
     }
 
 
+def estimate_planar_transform(points: List[CapturePoint]):
+    points = [point for point in points if point.is_complete()]
+    if len(points) < 3:
+        return None
+
+    camera = np.array([[p.cam_x, p.cam_y] for p in points], dtype=float)
+    base_xy = np.array([[p.base_x, p.base_y] for p in points], dtype=float)
+    base_z = np.array([p.base_z for p in points], dtype=float)
+
+    design = np.column_stack([camera[:, 0], camera[:, 1], np.ones(len(points))])
+    coeff_x, *_ = np.linalg.lstsq(design, base_xy[:, 0], rcond=None)
+    coeff_y, *_ = np.linalg.lstsq(design, base_xy[:, 1], rcond=None)
+    predicted_x = design @ coeff_x
+    predicted_y = design @ coeff_y
+    errors = np.sqrt((predicted_x - base_xy[:, 0]) ** 2 + (predicted_y - base_xy[:, 1]) ** 2)
+
+    return {
+        "plane_a1": float(coeff_x[0]),
+        "plane_a2": float(coeff_x[1]),
+        "plane_a3": float(coeff_x[2]),
+        "plane_b1": float(coeff_y[0]),
+        "plane_b2": float(coeff_y[1]),
+        "plane_b3": float(coeff_y[2]),
+        "fixed_grasp_z": float(base_z.mean()),
+        "fixed_grasp_z_median": float(np.median(base_z)),
+        "z_std_m": float(base_z.std()),
+        "xy_rmse_m": float(np.sqrt(np.mean(errors * errors))),
+        "xy_max_error_m": float(errors.max()),
+        "xy_mean_error_m": float(errors.mean()),
+        "count": len(points),
+    }
+
+
 HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -397,8 +432,13 @@ HTML = """<!doctype html>
     </section>
 
     <section class="panel" style="margin-top:16px;">
-      <div class="title">外参估计</div>
-      <pre id="transform">至少采 3 个点后开始估计；建议采满 9 个点再使用。</pre>
+      <div class="title">桌面 2D 映射</div>
+      <pre id="planarTransform">至少采 3 个完整点后开始估计；建议采满 9 个点再使用。</pre>
+    </section>
+
+    <section class="panel" style="margin-top:16px;">
+      <div class="title">3D 外参估计</div>
+      <pre id="transform">至少采 3 个完整点后开始估计；建议采满 9 个点再使用。</pre>
     </section>
   </main>
   <script>
@@ -495,6 +535,21 @@ HTML = """<!doctype html>
         rows.appendChild(tr);
       });
 
+      const p2 = state.planar_transform;
+      document.getElementById("planarTransform").textContent = p2 ? [
+        `count=${p2.count} xy_rmse=${fmt(p2.xy_rmse_m)}m xy_max_error=${fmt(p2.xy_max_error_m)}m`,
+        `fixed_grasp_z_mean=${fmt(p2.fixed_grasp_z)}m fixed_grasp_z_median=${fmt(p2.fixed_grasp_z_median)}m z_std=${fmt(p2.z_std_m)}m`,
+        "",
+        `--mapping_mode planar`,
+        `--plane_a1 ${fmt(p2.plane_a1)}`,
+        `--plane_a2 ${fmt(p2.plane_a2)}`,
+        `--plane_a3 ${fmt(p2.plane_a3)}`,
+        `--plane_b1 ${fmt(p2.plane_b1)}`,
+        `--plane_b2 ${fmt(p2.plane_b2)}`,
+        `--plane_b3 ${fmt(p2.plane_b3)}`,
+        `--fixed_grasp_z ${fmt(p2.fixed_grasp_z)}`
+      ].join("\\n") : "至少采 3 个完整点后开始估计；建议采满 9 个点再使用。";
+
       const t = state.transform;
       document.getElementById("transform").textContent = t ? [
         `count=${t.count} rmse=${fmt(t.rmse_m)}m max_error=${fmt(t.max_error_m)}m`,
@@ -505,7 +560,7 @@ HTML = """<!doctype html>
         `--camera_roll ${fmt(t.camera_roll)}`,
         `--camera_pitch ${fmt(t.camera_pitch)}`,
         `--camera_yaw ${fmt(t.camera_yaw)}`
-      ].join("\\n") : "至少采 3 个点后开始估计；建议采满 9 个点再使用。";
+      ].join("\\n") : "至少采 3 个完整点后开始估计；建议采满 9 个点再使用。";
     }
 
     document.getElementById("clearButton").onclick = clearData;

@@ -174,6 +174,31 @@ The web UI estimates these parameters after at least 3 points:
 
 Use the full 9 points before trusting the result.
 
+For tabletop nut grasping, prefer the web UI's `planar` result:
+
+```text
+base_x = plane_a1 * cam_x + plane_a2 * cam_y + plane_a3
+base_y = plane_b1 * cam_x + plane_b2 * cam_y + plane_b3
+base_z = fixed_grasp_z
+```
+
+This avoids using the Orbbec depth value as the final grasp height. It is more
+stable when all nuts are on the same table plane.
+
+The web UI also shows:
+
+```text
+xy_rmse
+xy_max_error
+fixed_grasp_z_mean
+fixed_grasp_z_median
+z_std
+```
+
+Use `fixed_grasp_z_mean` as the initial `--fixed_grasp_z`, then tune it manually
+in small steps during low-speed testing. A safer first test is to stop at
+`pre_grasp` before descending.
+
 ## What the Robot Coordinate Means
 
 The robot coordinate saved by the web UI comes from:
@@ -260,7 +285,7 @@ python3 yolo_screw/right_arm_grasp_from_yolo.py \
   --prepare_wait 1.0
 ```
 
-Dry-run after calibration:
+Dry-run after calibration with planar mapping:
 
 ```bash
 cd ~/yizhi-cup/YZB_WS
@@ -271,12 +296,14 @@ source lbot_arm_api/lbot_ws/install/setup.bash
 
 python3 yolo_screw/right_arm_grasp_from_yolo.py \
   --service_prefix /robot1 \
-  --camera_x <value> \
-  --camera_y <value> \
-  --camera_z <value> \
-  --camera_roll <value> \
-  --camera_pitch <value> \
-  --camera_yaw <value>
+  --mapping_mode planar \
+  --plane_a1 <value> \
+  --plane_a2 <value> \
+  --plane_a3 <value> \
+  --plane_b1 <value> \
+  --plane_b2 <value> \
+  --plane_b3 <value> \
+  --fixed_grasp_z <value>
 ```
 
 First low-speed execution should stop before descent:
@@ -285,15 +312,17 @@ First low-speed execution should stop before descent:
 python3 yolo_screw/right_arm_grasp_from_yolo.py \
   --execute \
   --service_prefix /robot1 \
+  --mapping_mode planar \
+  --plane_a1 <value> \
+  --plane_a2 <value> \
+  --plane_a3 <value> \
+  --plane_b1 <value> \
+  --plane_b2 <value> \
+  --plane_b3 <value> \
+  --fixed_grasp_z <value> \
   --stop_after pre_grasp \
   --speed 0.1 \
   --accel 0.1 \
   --prepare_speed 0.15 \
-  --prepare_accel 0.15 \
-  --camera_x <value> \
-  --camera_y <value> \
-  --camera_z <value> \
-  --camera_roll <value> \
-  --camera_pitch <value> \
-  --camera_yaw <value>
+  --prepare_accel 0.15
 ```
