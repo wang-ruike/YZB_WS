@@ -16,6 +16,7 @@ from ultralytics import YOLO
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from std_msgs.msg import Int32MultiArray
 
 from yolo_msgs.msg import KeyPoint2D, KeyPoint2DArray
 
@@ -41,9 +42,10 @@ class Detection3D:
 
 
 class OrderedTargetPubNode(Node):
-    def __init__(self, topic_name: str):
+    def __init__(self, topic_name: str, foundation_bbox_topic: str):
         super().__init__("ordered_yolo_node")
         self.publisher = self.create_publisher(KeyPoint2DArray, topic_name, 10)
+        self.foundation_bbox_publisher = self.create_publisher(Int32MultiArray, foundation_bbox_topic, 10)
 
 
 def ros_spin(node, executor):
@@ -140,6 +142,16 @@ def make_msg(targets) -> KeyPoint2DArray:
     return msg_array
 
 
+def make_foundation_bbox_msg(targets) -> Int32MultiArray:
+    msg = Int32MultiArray()
+    foundation = targets["foundation"]
+    if foundation is None:
+        msg.data = [-1, -1, -1, -1]
+    else:
+        msg.data = [int(v) for v in foundation.bbox]
+    return msg
+
+
 def draw_targets(display_image, targets):
     colors = {
         "foundation": (255, 180, 0),
@@ -165,6 +177,7 @@ def main(argv):
     parser.add_argument("-y", "--yolo_model", type=str, default=str(SCRIPT_DIR / "best.pt"))
     parser.add_argument("-c", "--conf_threshold", type=float, default=0.20)
     parser.add_argument("--topic", type=str, default="ordered_yolo_data")
+    parser.add_argument("--foundation_bbox_topic", type=str, default="foundation_bbox")
     parser.add_argument("--nut_class_id", type=int, default=0)
     parser.add_argument("--foundation_class_id", type=int, default=2)
     parser.add_argument("--depth_roi_half_size", type=int, default=5)
@@ -172,7 +185,7 @@ def main(argv):
     parser.add_argument("--debug_interval", type=int, default=30)
     args = parser.parse_args(argv)
 
-    node = OrderedTargetPubNode(args.topic)
+    node = OrderedTargetPubNode(args.topic, args.foundation_bbox_topic)
     executor = MultiThreadedExecutor()
     ros_thread = threading.Thread(target=ros_spin, args=(node, executor), daemon=True)
     ros_thread.start()
@@ -184,6 +197,7 @@ def main(argv):
         print("YOLO model loaded successfully")
         print(f"YOLO class names: {getattr(model, 'names', {})}")
         print(f"Publishing ordered targets to /{args.topic}: foundation, big_nut, medium_nut, small_nut")
+        print(f"Publishing foundation bbox to /{args.foundation_bbox_topic}: [x1, y1, x2, y2]")
     except Exception as exc:
         print(f"Failed to load YOLO model: {exc}")
         return
@@ -332,6 +346,7 @@ def main(argv):
             targets = select_ordered_targets(detections, args.nut_class_id, args.foundation_class_id)
             msg_array = make_msg(targets)
             node.publisher.publish(msg_array)
+            node.foundation_bbox_publisher.publish(make_foundation_bbox_msg(targets))
 
             frame_count += 1
             if frame_count % 30 == 0:
@@ -348,6 +363,11 @@ def main(argv):
                         parts.append(
                             f"{target_name}=({point.point.x:.3f},{point.point.y:.3f},{point.point.z:.3f}) score={point.score:.2f}"
                         )
+                foundation = targets["foundation"]
+                if foundation is None:
+                    parts.append("foundation_bbox=missing")
+                else:
+                    parts.append(f"foundation_bbox={foundation.bbox}")
                 print("Ordered targets: " + "; ".join(parts))
 
             if show_display:
