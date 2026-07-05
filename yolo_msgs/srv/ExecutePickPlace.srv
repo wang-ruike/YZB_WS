@@ -1,0 +1,11 @@
+# Nut target point in the agreed grasp frame.
+yolo_msgs/Point2D nut_point
+
+# Fixed tabletop/grasp Z value used by the pick-place implementation.
+float64 table_z
+
+# Foundation/base point used as the placement reference.
+yolo_msgs/Point2D foundation_point
+---
+bool success
+string message

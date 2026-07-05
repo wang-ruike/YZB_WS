@@ -1,0 +1,9 @@
+float64 stable_seconds
+
+# 0 means wait forever.
+float64 timeout_seconds
+---
+bool success
+string message
+yolo_msgs/KeyPoint2DArray targets
+std_msgs/Int32MultiArray foundation_bbox

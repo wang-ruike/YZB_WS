@@ -22,6 +22,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DetectionArray.msg"
   "srv/SetClasses.srv"
   "srv/GetPoint.srv"
+  "srv/ExecutePickPlace.srv"
+  "srv/DetectOrderedTargets.srv"
+  "srv/DetectLargestMaskedNut.srv"
   DEPENDENCIES std_msgs geometry_msgs
 )
 
