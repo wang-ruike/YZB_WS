@@ -51,7 +51,7 @@ except (ModuleNotFoundError, ImportError) as exc:
 
 ESC_KEY = 27
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_CLASS_IDS = "0,1"
+DEFAULT_CLASS_IDS = "0,1,2"
 
 class YoloPubNode(Node):
     def __init__(self):
@@ -109,7 +109,7 @@ def main(argv):
                         type=str, default='HW')
     # 开启彩色帧和深度帧同步，减少运动或刷新率差异导致的坐标抖动。
     parser.add_argument("-s", "--enable_sync", help="enable sync", type=bool, default=True)
-    # YOLO 权重文件。当前 best.pt 的类别表里 class 0 是 screw/nut 目标。
+    # YOLO 权重文件。当前 best.pt 的类别表为 {0: 'nut', 1: 'iron_rod', 2: 'foundation'}。
     parser.add_argument("-y", "--yolo_model", 
                         help="YOLO model path or name (e.g., yolov8n.pt, yolov8m.pt, or path to custom model)",
                         type=str, default=str(SCRIPT_DIR / "best.pt"))
@@ -117,13 +117,13 @@ def main(argv):
     parser.add_argument("-c", "--conf_threshold", 
                         help="YOLO confidence threshold", 
                         type=float, default=0.20)
-    # 发布哪些类别到 /yolo_data。当前 best.pt: {0: 'nut', 1: 'iron_rod'}。
-    # 抓取脚本默认只使用 class_id=0，所以发布 iron_rod 不会让它误抓铁棍。
+    # 发布哪些类别到 /yolo_data。当前 best.pt: {0: 'nut', 1: 'iron_rod', 2: 'foundation'}。
+    # 抓取脚本默认只使用 class_id=0，所以发布 iron_rod/foundation 不会让它误抓。
     parser.add_argument(
         "--class_ids",
         type=str,
         default=DEFAULT_CLASS_IDS,
-        help="comma-separated YOLO class ids to publish, e.g. '0,1'; use 'all' to publish all classes",
+        help="comma-separated YOLO class ids to publish, e.g. '0,1,2'; use 'all' to publish all classes",
     )
     # 无显示模式：用于没有图形界面、窗口弹不出来或只想看 ROS 话题/终端输出时。
     parser.add_argument("--no_display",
@@ -275,7 +275,7 @@ def main(argv):
             # 去除高度重叠的重复框。返回结果可能包含多个目标框。
             results = model(color_image, conf=conf_threshold, verbose=False)
             
-            # 4. 只保留要发布的类别。当前 best.pt 的类别表为 {0: 'nut', 1: 'iron_rod'}。
+            # 4. 只保留要发布的类别。当前 best.pt 的类别表为 {0: 'nut', 1: 'iron_rod', 2: 'foundation'}。
             # 注意：这里 append 的是所有满足条件的检测框，不会只选置信度最高的一个。
             detections = []
             for result in results:

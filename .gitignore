@@ -27,3 +27,6 @@ Log/
 
 # Calibration capture outputs
 yolo_screw/calibration_points.csv
+
+# Local model backups
+yolo_screw/best_before_foundation_*.pt
