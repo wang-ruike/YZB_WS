@@ -51,9 +51,7 @@ except (ModuleNotFoundError, ImportError) as exc:
 
 ESC_KEY = 27
 SCRIPT_DIR = Path(__file__).resolve().parent
-# Target class id. With the current best.pt this is {0: 'nut', 1: 'iron_rod'}.
-# The old best1.pt used {0: 'screw'}, so class 0 remains the grasp target.
-SCREW_CLASS_ID = 0
+DEFAULT_CLASS_IDS = "0,1"
 
 class YoloPubNode(Node):
     def __init__(self):
@@ -69,6 +67,31 @@ def ros_spin(node, executor):
         executor.spin()
     except rclpy.executors.ExternalShutdownException:
         pass
+
+
+def parse_class_ids(value: str):
+    """Parse class id list. Empty/all means publish every model class."""
+    value = value.strip()
+    if not value or value.lower() == "all":
+        return None
+    class_ids = set()
+    for item in value.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        class_ids.add(int(item))
+    return class_ids
+
+
+def get_class_name(model, class_id: int) -> str:
+    try:
+        names = getattr(model, "names", {})
+        if isinstance(names, dict):
+            return str(names.get(int(class_id), f"class_{class_id}"))
+        return str(names[int(class_id)])
+    except Exception:
+        return f"class_{class_id}"
+
 
 def main(argv):
     # 添加 YOLO 模型参数
@@ -91,10 +114,17 @@ def main(argv):
                         help="YOLO model path or name (e.g., yolov8n.pt, yolov8m.pt, or path to custom model)",
                         type=str, default=str(SCRIPT_DIR / "best.pt"))
     # 置信度阈值：YOLO 只返回置信度高于该值的候选框。
-    # 当前逻辑会发布所有高于阈值且类别为 SCREW_CLASS_ID 的目标，不是只取最高置信度。
     parser.add_argument("-c", "--conf_threshold", 
                         help="YOLO confidence threshold", 
                         type=float, default=0.20)
+    # 发布哪些类别到 /yolo_data。当前 best.pt: {0: 'nut', 1: 'iron_rod'}。
+    # 抓取脚本默认只使用 class_id=0，所以发布 iron_rod 不会让它误抓铁棍。
+    parser.add_argument(
+        "--class_ids",
+        type=str,
+        default=DEFAULT_CLASS_IDS,
+        help="comma-separated YOLO class ids to publish, e.g. '0,1'; use 'all' to publish all classes",
+    )
     # 无显示模式：用于没有图形界面、窗口弹不出来或只想看 ROS 话题/终端输出时。
     parser.add_argument("--no_display",
                         help="disable OpenCV display window",
@@ -109,6 +139,7 @@ def main(argv):
     enable_sync = args.enable_sync
     yolo_model_path = Path(args.yolo_model).expanduser()
     conf_threshold = args.conf_threshold
+    publish_class_ids = parse_class_ids(args.class_ids)
     show_display = not args.no_display
     debug_interval = max(1, args.debug_interval)
     
@@ -118,6 +149,10 @@ def main(argv):
         model = YOLO(yolo_model_path)
         print("YOLO model loaded successfully")
         print(f"YOLO class names: {getattr(model, 'names', {})}")
+        print(
+            "Publishing class ids: "
+            + ("all" if publish_class_ids is None else ",".join(str(v) for v in sorted(publish_class_ids)))
+        )
     except Exception as e:
         print(f"Failed to load YOLO model: {e}")
         return
@@ -240,7 +275,7 @@ def main(argv):
             # 去除高度重叠的重复框。返回结果可能包含多个目标框。
             results = model(color_image, conf=conf_threshold, verbose=False)
             
-            # 4. 只保留螺丝/螺母类别。当前 best.pt 的类别表为 {0: 'screw'}。
+            # 4. 只保留要发布的类别。当前 best.pt 的类别表为 {0: 'nut', 1: 'iron_rod'}。
             # 注意：这里 append 的是所有满足条件的检测框，不会只选置信度最高的一个。
             detections = []
             for result in results:
@@ -251,7 +286,7 @@ def main(argv):
                 class_ids = result.boxes.cls.cpu().numpy().astype(int)
                 
                 for box, conf, class_id in zip(boxes, confs, class_ids):
-                    if class_id != SCREW_CLASS_ID:
+                    if publish_class_ids is not None and class_id not in publish_class_ids:
                         continue
                     detections.append([*box, conf, class_id])
             
@@ -305,7 +340,7 @@ def main(argv):
             # 复制原始图像用于绘制
             display_image = color_image.copy()
             
-            # 7. 绘制检测结果，并把每个螺丝/螺母中心点坐标发布到 /yolo_data。
+            # 7. 绘制检测结果，并把每个目标中心点坐标发布到 /yolo_data。
             # 消息类型是 yolo_msgs/KeyPoint2DArray，其中 data 数组可包含多个目标。
             msg_array = KeyPoint2DArray()
             for pos_info in positions:
@@ -362,7 +397,8 @@ def main(argv):
             if frame_count % debug_interval == 0:
                 if msg_array.data:
                     points_text = "; ".join(
-                        f"id={p.id} score={p.score:.2f} xyz=({p.point.x:.3f}, {p.point.y:.3f}, {p.point.z:.3f})m"
+                        f"id={p.id} name={get_class_name(model, p.id)} "
+                        f"score={p.score:.2f} xyz=({p.point.x:.3f}, {p.point.y:.3f}, {p.point.z:.3f})m"
                         for p in msg_array.data[:5]
                     )
                     print(f"Detections: {len(msg_array.data)} | {points_text}")
