@@ -467,3 +467,25 @@ python3 yolo_screw/right_arm_grasp_from_yolo.py \
 灵巧手合掌抓取
 抓取后反序返回
 ```
+辑是：
+订阅 /yolo_data
+从 YOLO 点里选一个目标：id == 0
+score >= --min_score，默认 0.25
+z > 0
+映射后在 workspace 范围内
+多个候选时选最高分
+
+用当前 planar 标定把相机坐标映射成机械臂坐标：base_x = -0.0065 * cam_x + -1.0020 * cam_y + 0.4536
+base_y = -0.8749 * cam_x + -0.0158 * cam_y + 0.0042
+base_z = -0.3566
+
+生成两个位置：grasp = (base_x, base_y, -0.3566)
+pre_grasp = (base_x, base_y, -0.2766)，也就是正上方 8cm
+
+如果加了 --execute，机械臂会执行：预设准备动作 4 个关节姿态
+张开手
+移动到 pre_grasp
+下降到 grasp
+闭合手
+抬回 pre_grasp
+回退准备姿态

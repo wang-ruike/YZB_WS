@@ -3,14 +3,16 @@
 Subscribe to /yolo_data, transform the selected nut point from the head camera
 frame to the robot base frame, then optionally run a simple right-arm grasp.
 
-Default mode is DRY RUN: it only prints the planned poses. Add --execute only
-after the camera-to-base transform and target coordinates are verified.
+Default mode is DRY RUN: it only prints the planned poses. The default mapping
+uses calibrated tabletop x/y coefficients and a fixed safe grasp z. Add
+--execute only after the printed target coordinates are verified.
 """
 '''
 它现在的行为是：
 订阅 /yolo_data
 从一帧里选择 score 最高、id == 0、超过 --min_score 的目标
-把相机坐标点通过 base_T_camera 转成机器人 base/control 坐标
+默认用 9 点桌面标定，把相机 x/y 映射成机器人 base/control x/y
+z 轴使用固定抓取高度，不依赖相机深度
 生成 pre_grasp 和 grasp 两个点
 默认只打印，不动机器人
 加 --execute 才会调用：right_arm/move_pose
@@ -26,7 +28,7 @@ source install/setup.bash
 python3 yolo_screw/right_arm_grasp_from_yolo.py
 它会打印类似：
 score=0.407 camera=(0.218, -0.012, 0.827) base=(...) pre=(...) grasp=(...)
-目前 base_T_camera 默认是占位值，也就是相机坐标直接当 base 坐标，所以只能用于看链路，不可直接执行。等你有头部相机外参后，用参数传进去，例如：
+如需回退到 3D 外参模式，可以显式指定 --mapping_mode rigid 并传入头部相机外参，例如：
 python3 yolo_screw/right_arm_grasp_from_yolo.py \
   --camera_x 0.10 --camera_y 0.00 --camera_z 0.45 \
   --camera_roll 0.0 --camera_pitch 0.0 --camera_yaw 0.0
@@ -37,7 +39,7 @@ python3 yolo_screw/right_arm_grasp_from_yolo.py \
   --camera_x ... --camera_y ... --camera_z ... \
   --camera_roll ... --camera_pitch ... --camera_yaw ... \
   --execute
-我也做了 py_compile 和 --help 检查，脚本语法没问题。下一步最关键的是标定/填写 base_T_camera，否则机械臂拿到的目标点还是不可信。
+默认 planar 参数来自 9 个相机螺母坐标和最适合抓取状态下末端坐标的标定结果。
 '''
 import argparse
 import math
@@ -67,6 +69,7 @@ class GraspPlan:
     camera_point: np.ndarray
     base_point: np.ndarray
     pre_grasp: np.ndarray
+    final_grasp: np.ndarray
     grasp: np.ndarray
     score: float
 
@@ -180,6 +183,9 @@ class RightArmGraspFromYolo(Node):
                     args.fixed_grasp_z,
                 )
             )
+            #用当前 planar 标定把相机坐标映射成机械臂坐标：base_x = -0.0065 * cam_x + -1.0020 * cam_y + 0.4536
+            #base_y = -0.8749 * cam_x + -0.0158 * cam_y + 0.0042
+            #base_z = -0.3566
         else:
             self.get_logger().info(
                 "base_T_camera translation=(%.3f, %.3f, %.3f), rpy=(%.3f, %.3f, %.3f)"
@@ -276,7 +282,7 @@ class RightArmGraspFromYolo(Node):
             self.executing = False
 
     def select_grasp_plan(self, points) -> Optional[GraspPlan]:
-        """Select the highest-confidence nut point that is inside workspace."""
+        """Select the highest-confidence nut point inside the calibrated table area."""
         valid_plans = []
         for point in points:
             if point.id != self.args.class_id:
@@ -285,11 +291,17 @@ class RightArmGraspFromYolo(Node):
                 continue
             if point.point.z <= 0.0:
                 continue
+            if not self.point_is_inside_camera_roi(point):
+                self.get_logger().warn(
+                    "Reject target outside calibrated camera ROI: score=%.3f camera=(%.3f, %.3f, %.3f)"
+                    % (point.score, point.point.x, point.point.y, point.point.z)
+                )
+                continue
             plan = self.make_grasp_plan(point)
             if not self.plan_is_inside_workspace(plan):
                 self.get_logger().warn(
-                    "Reject target outside workspace: score=%.3f base=(%.3f, %.3f, %.3f) grasp=(%.3f, %.3f, %.3f)"
-                    % (plan.score, *plan.base_point, *plan.grasp)
+                    "Reject target outside workspace: score=%.3f base=(%.3f, %.3f, %.3f) final=(%.3f, %.3f, %.3f)"
+                    % (plan.score, *plan.base_point, *plan.final_grasp)
                 )
                 continue
             valid_plans.append(plan)
@@ -299,6 +311,13 @@ class RightArmGraspFromYolo(Node):
             return None
 
         return max(valid_plans, key=lambda plan: plan.score)
+
+    def point_is_inside_camera_roi(self, point: KeyPoint2D) -> bool:
+        return (
+            self.args.min_cam_x <= point.point.x <= self.args.max_cam_x
+            and self.args.min_cam_y <= point.point.y <= self.args.max_cam_y
+            and self.args.min_cam_z <= point.point.z <= self.args.max_cam_z
+        )
 
     def make_grasp_plan(self, target: KeyPoint2D) -> GraspPlan:
         camera_point = np.array([target.point.x, target.point.y, target.point.z, 1.0], dtype=float)
@@ -324,11 +343,15 @@ class RightArmGraspFromYolo(Node):
 
         pre_grasp = base_point + approach
         grasp = base_point + grasp_offset
+        final_offset = np.zeros(3)
+        final_offset[self.args.approach_axis] = self.args.final_grasp_descent
+        final_grasp = pre_grasp + final_offset
 
         return GraspPlan(
             camera_point=camera_point[:3],
             base_point=base_point,
             pre_grasp=pre_grasp,
+            final_grasp=final_grasp,
             grasp=grasp,
             score=target.score,
         )
@@ -336,18 +359,19 @@ class RightArmGraspFromYolo(Node):
     def print_plan(self, plan: GraspPlan):
         self.get_logger().info(
             "score=%.3f camera=(%.3f, %.3f, %.3f) base=(%.3f, %.3f, %.3f) "
-            "pre=(%.3f, %.3f, %.3f) grasp=(%.3f, %.3f, %.3f)"
+            "pre=(%.3f, %.3f, %.3f) final=(%.3f, %.3f, %.3f) grasp_ref=(%.3f, %.3f, %.3f)"
             % (
                 plan.score,
                 *plan.camera_point,
                 *plan.base_point,
                 *plan.pre_grasp,
+                *plan.final_grasp,
                 *plan.grasp,
             )
         )
 
     def plan_is_inside_workspace(self, plan: GraspPlan) -> bool:
-        x, y, z = plan.grasp
+        x, y, z = plan.final_grasp
         return (
             self.args.min_x <= x <= self.args.max_x
             and self.args.min_y <= y <= self.args.max_y
@@ -374,15 +398,18 @@ class RightArmGraspFromYolo(Node):
         time.sleep(self.args.hand_wait)
 
         self.get_logger().warn("Moving right arm to pre-grasp pose.")
-        self.move_to_pre_grasp(plan.pre_grasp)
+        pre_grasp_joints = self.move_to_pre_grasp(plan.pre_grasp)
         if self.args.stop_after == "pre_grasp":
             self.get_logger().warn("Stopped after pre-grasp pose by --stop_after pre_grasp.")
             return
 
-        self.get_logger().warn("Descending linearly to grasp pose.")
-        self.send_move_linear(plan.grasp)
-        if self.args.stop_after == "grasp":
-            self.get_logger().warn("Stopped after grasp pose by --stop_after grasp.")
+        self.get_logger().warn(
+            "Moving to final-grasp pose: %.3fm along approach axis, J%d offset %.3frad."
+            % (self.args.final_grasp_descent, self.args.final_grasp_j5_index + 1, self.args.final_grasp_j5_offset)
+        )
+        self.move_to_final_grasp(plan.final_grasp, pre_grasp_joints)
+        if self.args.stop_after in ("final_grasp", "grasp"):
+            self.get_logger().warn(f"Stopped after final-grasp pose by --stop_after {self.args.stop_after}.")
             return
 
         self.get_logger().warn("Closing right hand.")
@@ -461,12 +488,30 @@ class RightArmGraspFromYolo(Node):
                     "IK pre-grasp joints: " + ", ".join(f"{value:.3f}" for value in joints)
                 )
                 self.send_move_joint(joints)
-                return
+                return joints
             except Exception as exc:
                 if not self.args.fallback_move_pose:
                     raise
                 self.get_logger().error(f"IK pre-grasp failed, falling back to MoveJP: {exc}")
         self.send_move_pose(position)
+        return None
+
+    def move_to_final_grasp(self, position: np.ndarray, pre_grasp_joints):
+        if pre_grasp_joints is None:
+            self.get_logger().warn("No pre-grasp joint seed available; using ready joints for final-grasp IK.")
+            seed_joints = self.ready_joints()
+        else:
+            seed_joints = list(pre_grasp_joints)
+
+        if not 0 <= self.args.final_grasp_j5_index < len(seed_joints):
+            raise RuntimeError("--final_grasp_j5_index is outside the joint seed length")
+
+        seed_joints[self.args.final_grasp_j5_index] += self.args.final_grasp_j5_offset
+        joints = self.solve_ik(position, seed_joints)
+        self.get_logger().warn(
+            "IK final-grasp joints: " + ", ".join(f"{value:.3f}" for value in joints)
+        )
+        self.send_move_joint(joints)
 
     def solve_ik(self, position: np.ndarray, seed_joints):
         req = InverseKinematics.Request()
@@ -563,7 +608,7 @@ def parse_args():
         help="with --execute, run only the four tested right-arm prepare joint waypoints and exit",
     )
     parser.add_argument("--class_id", type=int, default=0, help="YOLO class id for nut/screw")
-    parser.add_argument("--min_score", type=float, default=0.25, help="minimum YOLO confidence")
+    parser.add_argument("--min_score", type=float, default=0.50, help="minimum YOLO confidence")
     parser.add_argument(
         "--continuous",
         action="store_true",
@@ -593,32 +638,61 @@ def parse_args():
     parser.add_argument("--camera_pitch", type=float, default=0.0, help="camera pitch in base frame, rad")
     parser.add_argument("--camera_yaw", type=float, default=-1.57079633, help="camera yaw in base frame, rad")
 
-    # Mapping mode. The default rigid mode uses the full 3D camera-to-base
-    # transform above. Planar mode is better for tabletop-only nut grasping:
-    # it maps camera x/y to robot base x/y and uses a fixed grasp z.
+    # Mapping mode. The default planar mode comes from the 9-point tabletop
+    # calibration on 2026-07-05. It maps camera x/y to robot base x/y and uses
+    # a fixed safe grasp z, so camera depth is only used to reject invalid
+    # detections. Rigid mode remains available for future full 3D extrinsics.
     parser.add_argument(
         "--mapping_mode",
         choices=["rigid", "planar"],
-        default="rigid",
+        default="planar",
         help="coordinate mapping mode: rigid uses base_T_camera, planar uses 2D table mapping",
     )
-    parser.add_argument("--plane_a1", type=float, default=0.0, help="planar base_x coefficient for cam_x")
-    parser.add_argument("--plane_a2", type=float, default=0.0, help="planar base_x coefficient for cam_y")
-    parser.add_argument("--plane_a3", type=float, default=0.0, help="planar base_x offset")
-    parser.add_argument("--plane_b1", type=float, default=0.0, help="planar base_y coefficient for cam_x")
-    parser.add_argument("--plane_b2", type=float, default=0.0, help="planar base_y coefficient for cam_y")
-    parser.add_argument("--plane_b3", type=float, default=0.0, help="planar base_y offset")
+    parser.add_argument("--plane_a1", type=float, default=-0.0065, help="planar base_x coefficient for cam_x")
+    parser.add_argument("--plane_a2", type=float, default=-1.0020, help="planar base_x coefficient for cam_y")
+    parser.add_argument("--plane_a3", type=float, default=0.4536, help="planar base_x offset")
+    parser.add_argument("--plane_b1", type=float, default=-0.8749, help="planar base_y coefficient for cam_x")
+    parser.add_argument("--plane_b2", type=float, default=-0.0158, help="planar base_y coefficient for cam_y")
+    parser.add_argument("--plane_b3", type=float, default=0.0042, help="planar base_y offset")
     parser.add_argument(
         "--fixed_grasp_z",
         type=float,
-        default=None,
-        help="fixed robot base z for planar grasp target, m; required when mapping_mode=planar",
+        default=-0.3566,
+        help="fixed robot base z for planar grasp target, m",
     )
 
     # Approach axis in robot base/control frame: 0=x, 1=y, 2=z.
     parser.add_argument("--approach_axis", type=int, default=2, help="approach axis in base frame: 0=x, 1=y, 2=z")
     parser.add_argument("--pre_grasp_height", type=float, default=0.08, help="height offset above target before descent, m")
-    parser.add_argument("--grasp_offset", type=float, default=0.01, help="final grasp offset along approach axis, m")
+    parser.add_argument("--grasp_offset", type=float, default=0.0, help="final grasp offset along approach axis, m")
+    parser.add_argument(
+        "--final_grasp_descent",
+        type=float,
+        default=-0.10,
+        help="offset from pre-grasp to final-grasp along approach axis, m; negative lowers along +Z-up frames",
+    )
+    parser.add_argument(
+        "--final_grasp_j5_index",
+        type=int,
+        default=4,
+        help="0-based joint index for the J5 wrist bias used as final-grasp IK seed",
+    )
+    parser.add_argument(
+        "--final_grasp_j5_offset",
+        type=float,
+        default=-math.pi / 2.0,
+        help="joint offset added to J5 seed before final-grasp IK, rad",
+    )
+
+    # Camera ROI from the 9 calibration points, widened slightly for normal
+    # placement error. This rejects YOLO false positives outside the calibrated
+    # tabletop patch before score-based target selection.
+    parser.add_argument("--min_cam_x", type=float, default=0.16, help="minimum allowed camera x for target selection, m")
+    parser.add_argument("--max_cam_x", type=float, default=0.48, help="maximum allowed camera x for target selection, m")
+    parser.add_argument("--min_cam_y", type=float, default=0.02, help="minimum allowed camera y for target selection, m")
+    parser.add_argument("--max_cam_y", type=float, default=0.33, help="maximum allowed camera y for target selection, m")
+    parser.add_argument("--min_cam_z", type=float, default=0.65, help="minimum allowed camera z for target selection, m")
+    parser.add_argument("--max_cam_z", type=float, default=0.90, help="maximum allowed camera z for target selection, m")
 
     # End-effector orientation, copied from the current right-arm demos.
     parser.add_argument("--ee_roll", type=float, default=0.0, help="right hand/tool target roll for MoveJP/MoveL, rad")
@@ -646,7 +720,7 @@ def parse_args():
     )
     parser.add_argument(
         "--stop_after",
-        choices=["none", "prepare", "pre_grasp", "grasp", "close"],
+        choices=["none", "prepare", "pre_grasp", "final_grasp", "grasp", "close"],
         default="none",
         help="in execute mode, stop after a selected stage for step-by-step testing",
     )
@@ -658,12 +732,11 @@ def parse_args():
     parser.add_argument("--prepare_accel", type=float, default=0.5, help="MoveJ acceleration for the prepare waypoints")
     parser.add_argument("--prepare_wait", type=float, default=0.2, help="wait time after each prepare waypoint, s")
 
-    # Conservative workspace bounds for execute mode. Tune after confirming
-    # the LBot control frame and right-arm reachable area.
-    parser.add_argument("--min_x", type=float, default=0.05, help="minimum allowed grasp x in execute mode, m")
-    parser.add_argument("--max_x", type=float, default=0.55, help="maximum allowed grasp x in execute mode, m")
-    parser.add_argument("--min_y", type=float, default=-0.60, help="minimum allowed grasp y in execute mode, m")
-    parser.add_argument("--max_y", type=float, default=0.05, help="maximum allowed grasp y in execute mode, m")
+    # Conservative workspace bounds from the current 9-point calibration area.
+    parser.add_argument("--min_x", type=float, default=0.12, help="minimum allowed grasp x in execute mode, m")
+    parser.add_argument("--max_x", type=float, default=0.45, help="maximum allowed grasp x in execute mode, m")
+    parser.add_argument("--min_y", type=float, default=-0.42, help="minimum allowed grasp y in execute mode, m")
+    parser.add_argument("--max_y", type=float, default=-0.14, help="maximum allowed grasp y in execute mode, m")
     parser.add_argument("--min_z", type=float, default=-0.60, help="minimum allowed grasp z in execute mode, m")
     parser.add_argument("--max_z", type=float, default=0.20, help="maximum allowed grasp z in execute mode, m")
 

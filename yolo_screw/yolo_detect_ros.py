@@ -94,7 +94,8 @@ def main(argv):
     # 当前逻辑会发布所有高于阈值且类别为 SCREW_CLASS_ID 的目标，不是只取最高置信度。
     parser.add_argument("-c", "--conf_threshold", 
                         help="YOLO confidence threshold", 
-                        type=float, default=0.20)
+                        type=float, default=0.75)
+    ##############################################
     # 无显示模式：用于没有图形界面、窗口弹不出来或只想看 ROS 话题/终端输出时。
     parser.add_argument("--no_display",
                         help="disable OpenCV display window",
