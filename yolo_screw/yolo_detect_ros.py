@@ -51,7 +51,7 @@ except (ModuleNotFoundError, ImportError) as exc:
 
 ESC_KEY = 27
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_CLASS_IDS = "0,1,2"
+DEFAULT_CLASS_IDS = "0,2"
 
 class YoloPubNode(Node):
     def __init__(self):
@@ -118,12 +118,12 @@ def main(argv):
                         help="YOLO confidence threshold", 
                         type=float, default=0.20)
     # 发布哪些类别到 /yolo_data。当前 best.pt: {0: 'nut', 1: 'iron_rod', 2: 'foundation'}。
-    # 抓取脚本默认只使用 class_id=0，所以发布 iron_rod/foundation 不会让它误抓。
+    # 默认只发布 nut 和 foundation；iron_rod 仍在模型里，但不发布到话题。
     parser.add_argument(
         "--class_ids",
         type=str,
         default=DEFAULT_CLASS_IDS,
-        help="comma-separated YOLO class ids to publish, e.g. '0,1,2'; use 'all' to publish all classes",
+        help="comma-separated YOLO class ids to publish, e.g. '0,2'; use 'all' to publish all classes",
     )
     # 无显示模式：用于没有图形界面、窗口弹不出来或只想看 ROS 话题/终端输出时。
     parser.add_argument("--no_display",
